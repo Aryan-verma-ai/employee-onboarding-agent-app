@@ -244,3 +244,27 @@ def test_consent_rechecked_after_tool_commit():
     with pytest.raises(PermissionError):
         gateway.chat("existing", "validate", service, "case")
     assert client.responses.create.call_count == 1
+
+
+def test_stale_conversation_recreated_and_retried():
+    gateway, client, service = setup_gateway(
+        [
+            RuntimeError("Error code: 400 - Conversation with id 'conv_old' not found."),
+            reply(text="Recovered response"),
+        ]
+    )
+    saved = Mock()
+
+    result = gateway.chat("conv_old", "what is arcfront", service, "case-1", saved)
+
+    client.conversations.create.assert_called_once()
+    saved.assert_called_once_with("conv-test")
+    assert result["conversation_id"] == "conv-test"
+    assert client.responses.create.call_count == 2
+    assert client.responses.create.call_args_list[0].kwargs["conversation"] == "conv_old"
+    assert client.responses.create.call_args_list[1].kwargs["conversation"] == "conv-test"
+    service.audit.assert_any_call(
+        "case-1",
+        "foundry.conversation_recreated",
+        {"old_conversation_id": "conv_old", "new_conversation_id": "conv-test"},
+    )

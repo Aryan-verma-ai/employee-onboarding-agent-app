@@ -342,13 +342,42 @@ class FoundryGateway:
                 on_conversation(conversation_id)
         inputs: Any = redact_identity(message)
         tool_count = 0
+        recreated_conversation = False
         for _ in range(8):
             # Tool execution or conversation persistence may have committed the lock.
             service.require_consent(service.get_case(case_id))
             with telemetry_span("foundry.response", {"agent.version": self.reference["version"]}) as span:
-                response = self.client.responses.create(
-                    conversation=conversation_id, input=inputs, extra_body={"agent_reference": self.reference}
-                )
+                try:
+                    response = self.client.responses.create(
+                        conversation=conversation_id, input=inputs, extra_body={"agent_reference": self.reference}
+                    )
+                except Exception as exc:
+                    err_text = str(exc).lower()
+                    if (
+                        not recreated_conversation
+                        and "conversation" in err_text
+                        and "not found" in err_text
+                    ):
+                        old_conversation_id = conversation_id
+                        conversation_id = self.client.conversations.create().id
+                        if on_conversation:
+                            on_conversation(conversation_id)
+                        recreated_conversation = True
+                        service.audit(
+                            case_id,
+                            "foundry.conversation_recreated",
+                            {
+                                "old_conversation_id": old_conversation_id,
+                                "new_conversation_id": conversation_id,
+                            },
+                        )
+                        response = self.client.responses.create(
+                            conversation=conversation_id,
+                            input=inputs,
+                            extra_body={"agent_reference": self.reference},
+                        )
+                    else:
+                        raise
                 if span:
                     span.set_attribute("foundry.response_id", response.id)
             service.audit(
